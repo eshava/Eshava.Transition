@@ -1407,5 +1407,119 @@ namespace Eshava.Test.Transition.Engines
 			result.Should().HaveCount(1);
 			result.Single().Replace(" ", "").Replace("\r", "").Replace("\n", "").Should().Be(data);
 		}
+
+		[DataTestMethod]
+		[DataRow("\"Number\";\"Name\";\"Place\"\n\"1\";\"A\";\"B\"", "1|A|B", DisplayName = "Every field quoted")]
+		[DataRow("\"Number\";\"Name\";\"Place\"\r\n\"1\";\"A\";\"B\"\r\n", "1|A|B", DisplayName = "Line break at the end")]
+		[DataRow("\"Number\";\"Name\";\"Place\"\n\n\"1\";\"A\";\"B\"\n \n\n", "1|A|B", DisplayName = "Empty rows")]
+		[DataRow("Number;Name;Place\n1;\"A;x\";B\n2;A;\"B\"\n\"3\";A;B", "1|A;x|B,2|A|B,3|A|B", DisplayName = "Quoted and unquoted fields mixed")]
+		[DataRow("\"Number\";\"Name\";\"Place\"\n\"1\";;\"B\"\n;\"A\";\n\"3\";\"\";\"B\"", "1||B,|A|,3||B", DisplayName = "Empty fields")]
+		[DataRow("\"Number\";\"Name\";\"Place\"\n\"1\";\"The \"\"A\"\"\";\"B\"\n\"2\";\"\"\"\";\"B\"", "1|The \"A\"|B,2|\"|B", DisplayName = "Doubled quotation marks")]
+		[DataRow("\"Number\";\"Name\";\"Place\"\n\"1\";\"A\r\nx\";\"B\"\n\"2\";\"A\";\"B\"", "1|A\nx|B,2|A|B", DisplayName = "Line break inside a field")]
+		[DataRow("\"Number\" ; \"Name\" ; \"Place\"\n\"1\" ; \" A \" ; \"B\" ", "1| A |B", DisplayName = "Spaces around quoted fields")]
+		[DataRow("Number;Name;Place\n1;5\" pipe;B\n2;A;B", "1|5\" pipe|B,2|A|B", DisplayName = "Quotation mark inside an unquoted field")]
+		[DataRow("\"Number\";\"Name\";\"Place\";\n\"1\";\"A\";\"B\";", "1|A|B", DisplayName = "Separator at the end")]
+		public void ImportQuotedFieldsTest(string data, string expected)
+		{
+			// Act
+			var result = _classUnderTest.Convert<QuotedRecord>(GetQuotedRecordConfiguration(';', true), data, false);
+
+			// Assert
+			ToText(result).Should().Be(expected);
+		}
+
+		[TestMethod]
+		public void ImportQuotedFieldsWithoutColumnNamesTest()
+		{
+			// Arrange
+			var configuration = GetQuotedRecordConfiguration(';', true);
+			configuration.HasColumnNamesCSV = false;
+			configuration.DataProperties.ElementAt(0).PropertySource = "0";
+			configuration.DataProperties.ElementAt(1).PropertySource = "1";
+			configuration.DataProperties.ElementAt(2).PropertySource = "2";
+
+			// Act
+			var result = _classUnderTest.Convert<QuotedRecord>(configuration, "1;\"A;x\"\n\"2\";A;B\n", false);
+
+			// Assert
+			ToText(result).Should().Be("1|A;x|,2|A|B");
+		}
+
+		[TestMethod]
+		public void ImportQuotedFieldsStartRowIndexCountsLinesTest()
+		{
+			// Arrange
+			var configuration = GetQuotedRecordConfiguration(';', true);
+			configuration.StartRowIndexCSV = 2;
+
+			// Act
+			var result = _classUnderTest.Convert<QuotedRecord>(configuration, "Export of \"today\n\n\"Number\";\"Name\";\"Place\"\n\"1\";\"A\";\"B\"", false);
+
+			// Assert
+			ToText(result).Should().Be("1|A|B");
+		}
+
+		[TestMethod]
+		public void ImportUnclosedQuotationMarkTest()
+		{
+			// Act
+			Action action = () => _classUnderTest.Convert<QuotedRecord>(GetQuotedRecordConfiguration(';', true), "Number;Name;Place\n1;A;B\n2;\"A;B\n3;A;B", false);
+
+			// Assert
+			action.Should().Throw<FormatException>().WithMessage("*line 3*");
+		}
+
+		[DataTestMethod]
+		[DataRow(false)]
+		[DataRow(true)]
+		public void ImportEmptyFieldsSeparatedByTabTest(bool hasSurroundingQuotationMarks)
+		{
+			// Act
+			var result = _classUnderTest.Convert<QuotedRecord>(GetQuotedRecordConfiguration('\t', hasSurroundingQuotationMarks), "Number\tName\tPlace\n\tA\tB\n2\tA\t", false);
+
+			// Assert
+			ToText(result).Should().Be("|A|B,2|A|");
+		}
+
+		[TestMethod]
+		public void ExportedQuotedFieldsAreReadBackTest()
+		{
+			// Arrange
+			var configuration = GetQuotedRecordConfiguration(';', true);
+			var records = new List<QuotedRecord>
+			{
+				new QuotedRecord { Number = "1", Name = "The \"A\"; x\ny", Place = "B" },
+				new QuotedRecord { Number = "2", Name = null, Place = "\"" }
+			};
+
+			// Act
+			var data = _classUnderTest.Convert(configuration, records).Single();
+			var result = _classUnderTest.Convert<QuotedRecord>(configuration, data, false);
+
+			// Assert
+			data.Should().Contain("\"The \"\"A\"\"; x\ny\"");
+			ToText(result).Should().Be("1|The \"A\"; x\ny|B,2||\"");
+		}
+
+		private static string ToText(IEnumerable<QuotedRecord> records)
+		{
+			return String.Join(",", records.Select(r => $"{r.Number}|{r.Name}|{r.Place}"));
+		}
+
+		private static DataProperty GetQuotedRecordConfiguration(char separator, bool hasSurroundingQuotationMarks)
+		{
+			return new DataProperty
+			{
+				SeparatorCSVColumn = separator,
+				HasColumnNamesCSV = true,
+				HasSurroundingQuotationMarksCSV = hasSurroundingQuotationMarks,
+				DataProperties = new List<DataProperty>
+				{
+					new DataProperty { PropertyTarget = "Number", PropertySource = "Number", PropertySourceIndexCSV = 0 },
+					new DataProperty { PropertyTarget = "Name", PropertySource = "Name", PropertySourceIndexCSV = 1 },
+					new DataProperty { PropertyTarget = "Place", PropertySource = "Place", PropertySourceIndexCSV = 2 }
+				}
+			};
+		}
 	}
 }

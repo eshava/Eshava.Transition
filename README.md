@@ -39,7 +39,11 @@ Supported file formats
 ## csv functions
 * mark first line as column names
 * index or column name based configuration
-* support quotation mark surrounded values
+* support quotation mark surrounded values (RFC 4180)
+    * quoted and unquoted values can be mixed
+    * separators, line breaks and doubled quotation marks inside a quoted value
+    * empty rows are left out
+    * a quotation mark that is never closed throws a `FormatException` naming the line
 
 ## edi functions
 * Repeat data property configuration for enumerables

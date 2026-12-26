@@ -26,7 +26,9 @@ namespace Eshava.Transition.Engines
 
 			data = data.Replace("\r", "");
 
-			var dataRows = data.Split('\n');
+			var dataRows = configuration.HasSurroundingQuotationMarksCSV
+				? SplitQuotedDataRows(data, configuration.SeparatorCSVColumn, configuration.StartRowIndexCSV)
+				: data.Split('\n');
 			var dataRecords = new List<T>();
 			var columnSettings = new CSVColumnSettings
 			{
@@ -77,19 +79,8 @@ namespace Eshava.Transition.Engines
 
 			if (columnSettings.HasColumnRow)
 			{
-				if (columnSettings.HasSurroundingQuotationMarks)
-				{
-					var columnRow = columnSettings.DataRows[columnSettings.StartRowIndex];
-					columns = columnRow.Split('\"').Where(part => part != columnSettings.Separator.ToString()).Skip(1).ToArray();
-					if (columns.Last().IsNullOrEmpty() && !columnRow.EndsWith(columnSettings.Separator.ToString()))
-					{
-						columns = columns.Take(columns.Length - 1).ToArray();
-					}
-				}
-				else
-				{
-					columns = columnSettings.DataRows[columnSettings.StartRowIndex].Replace("\n", "").Trim().Split(columnSettings.Separator);
-				}
+				settings.DataRow = columnSettings.DataRows[columnSettings.StartRowIndex];
+				columns = GetDataCells(settings);
 			}
 			else
 			{
@@ -116,22 +107,136 @@ namespace Eshava.Transition.Engines
 
 		private string[] GetDataCells(CSVSettings settings)
 		{
-			string[] dataCells;
-			var dataRow = settings.DataRow.Replace("\n", "").Trim();
-			if (settings.HasSurroundingQuotationMarks)
+			var dataRow = TrimDataRow(settings.DataRow, settings.Separator);
+			if (!settings.HasSurroundingQuotationMarks)
 			{
-				dataCells = dataRow.Split('\"').Where(part => part != settings.Separator.ToString()).Skip(1).ToArray();
-				if (dataCells.Last().IsNullOrEmpty() && !dataRow.EndsWith(settings.Separator.ToString()))
-				{
-					dataCells = dataCells.Take(dataCells.Length - 1).ToArray();
-				}
-			}
-			else
-			{
-				dataCells = dataRow.Split(settings.Separator);
+				return dataRow.Split(settings.Separator);
 			}
 
-			return dataCells;
+			var position = 0;
+
+			return ReadQuotedDataRow(dataRow, settings.Separator, ref position);
+		}
+
+		/// <summary>
+		/// Removes the white space around a row. A separator that is white space itself (tab) is kept, because it marks an empty cell
+		/// </summary>
+		private string TrimDataRow(string dataRow, char separator)
+		{
+			var start = 0;
+			var end = dataRow.Length;
+
+			while (start < end && Char.IsWhiteSpace(dataRow[start]) && dataRow[start] != separator)
+			{
+				start++;
+			}
+
+			while (end > start && Char.IsWhiteSpace(dataRow[end - 1]) && dataRow[end - 1] != separator)
+			{
+				end--;
+			}
+
+			return dataRow.Substring(start, end - start);
+		}
+
+		/// <summary>
+		/// Splits the text into rows, a line break inside quotation marks belongs to the cell.
+		/// The lines before the start row are not part of the table and are taken as they are. Empty rows are left out.
+		/// </summary>
+		private string[] SplitQuotedDataRows(string data, char separator, int startRowIndex)
+		{
+			var dataRows = new List<string>();
+			var position = 0;
+
+			while (dataRows.Count < startRowIndex && position < data.Length)
+			{
+				var lineEnd = data.IndexOf('\n', position);
+				lineEnd = lineEnd < 0 ? data.Length : lineEnd;
+				dataRows.Add(data.Substring(position, lineEnd - position));
+				position = lineEnd + 1;
+			}
+
+			while (position < data.Length)
+			{
+				var start = position;
+				ReadQuotedDataRow(data, separator, ref position);
+
+				var dataRow = data.Substring(start, position - start);
+				if (TrimDataRow(dataRow, separator).Length > 0)
+				{
+					dataRows.Add(dataRow);
+				}
+			}
+
+			return dataRows.ToArray();
+		}
+
+		/// <summary>
+		/// Reads the cells of one row according to RFC 4180, starting at the position and moving it behind the row.
+		/// Quoted and unquoted cells can be mixed. A quotation mark inside an unquoted cell is an ordinary character.
+		/// </summary>
+		private string[] ReadQuotedDataRow(string data, char separator, ref int position)
+		{
+			var dataCells = new List<string>();
+			var dataCell = new StringBuilder();
+			var openingPosition = 0;
+			var isQuotedCell = false;
+			var isInsideQuotationMarks = false;
+
+			while (position < data.Length)
+			{
+				var character = data[position];
+				position++;
+
+				if (isInsideQuotationMarks)
+				{
+					if (character != '\"')
+					{
+						dataCell.Append(character);
+					}
+					else if (position < data.Length && data[position] == '\"')
+					{
+						dataCell.Append(character);
+						position++;
+					}
+					else
+					{
+						isInsideQuotationMarks = false;
+					}
+				}
+				else if (character == '\n')
+				{
+					break;
+				}
+				else if (character == separator)
+				{
+					dataCells.Add(dataCell.ToString());
+					dataCell.Clear();
+					isQuotedCell = false;
+				}
+				else if (character == '\"' && !isQuotedCell && String.IsNullOrWhiteSpace(dataCell.ToString()))
+				{
+					dataCell.Clear();
+					openingPosition = position - 1;
+					isQuotedCell = true;
+					isInsideQuotationMarks = true;
+				}
+				else if (!isQuotedCell || !Char.IsWhiteSpace(character))
+				{
+					dataCell.Append(character);
+				}
+			}
+
+			if (isInsideQuotationMarks)
+			{
+				var lineNumber = data.Take(openingPosition).Count(character => character == '\n') + 1;
+
+				throw new FormatException($"The quotation mark opened in line {lineNumber} is not closed");
+			}
+
+			dataCells.Add(dataCell.ToString());
+
+			return dataCells.ToArray();
 		}
 
 		private T ProcessDataRow<T>(CSVSettings settings) where T : class
@@ -402,7 +507,7 @@ namespace Eshava.Transition.Engines
 
 			if (settings.HasSurroundingQuotationMarks)
 			{
-				rawValue = $"\"{rawValue}\"";
+				rawValue = SurroundWithQuotationMarks(rawValue);
 			}
 
 			settings.DataRow[settings.DataProperty.PropertySourceIndexCSV] = rawValue;
@@ -457,7 +562,7 @@ namespace Eshava.Transition.Engines
 				{
 					if (configuration.HasSurroundingQuotationMarksCSV)
 					{
-						columns[index] = $"\"{ columnIndices[index]}\"";
+						columns[index] = SurroundWithQuotationMarks(columnIndices[index]);
 					}
 					else
 					{
@@ -483,6 +588,11 @@ namespace Eshava.Transition.Engines
 					GetColumnIndices(childDataProperty, columnIndices);
 				}
 			}
+		}
+
+		private string SurroundWithQuotationMarks(string value)
+		{
+			return $"\"{value.Replace("\"", "\"\"")}\"";
 		}
 
 		private string TransformDataRowArraysToDataRowString(List<string[]> dataRows, char separator)
